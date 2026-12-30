@@ -183,7 +183,7 @@ class H3747ScheduleCard extends HTMLElement {
     this._render();
     await this._callSchedulerService("save_day", {
       channel: cn,
-      day: this._selectedDay,
+      day_index: this._selectedDay,
       slots: slotsCopy,
     });
   }
