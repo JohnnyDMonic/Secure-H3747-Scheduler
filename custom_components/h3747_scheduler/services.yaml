@@ -26,7 +26,7 @@ save_day:
           min: 1
           max: 4
           mode: box
-    day:
+    day_index:
       name: Day Index
       description: Day of week (0 = Mon, 1 = Tue, ..., 6 = Sun).
       required: true
@@ -71,5 +71,11 @@ copy_days:
       description: List of target day indices (e.g., [1, 2, 3, 4] for Tue–Fri).
       required: true
       example: [1, 2, 3, 4]
+      selector:
+        object:
+    source_override:
+      name: Source Day Slots Override
+      description: Optional 6-slot list to use in place of the currently stored source day slots.
+      required: false
       selector:
         object:
