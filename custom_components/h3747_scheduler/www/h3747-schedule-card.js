@@ -1,4 +1,3 @@
-
 class H3747ScheduleCard extends HTMLElement {
   constructor() {
     super();
@@ -6,127 +5,123 @@ class H3747ScheduleCard extends HTMLElement {
     this._hass = null;
     this._config = {};
     this._selectedChannel = null;
-    this._selectedDay = 0; // 0=Mon .. 6=Sun
+    this._selectedDay = 0; // 0 = Mon .. 6 = Sun
     this._channels = {};
     this._schedules = {}; // { [cn]: Array<42 items> }
     this._draftDaySlots = null; // 6 items currently being edited
     this._dirty = false;
     this._statusMsg = "";
-    this._subscribed = false;
-    this._unsubs = [];
+    this._lastStateUpdated = null;
+    this._unavailable = false;
   }
 
   static getStubConfig() {
     return {
       title: "H3747 Weekly Schedule",
-      base_topic: "h3747",
+      entity: "sensor.h3747_schedule_state",
     };
   }
 
   setConfig(config) {
     this._config = {
       title: "H3747 Weekly Schedule",
-      base_topic: "h3747",
+      entity: "sensor.h3747_schedule_state",
       ...config,
     };
     this._render();
   }
 
   set hass(hass) {
-    const firstSet = !this._hass;
     this._hass = hass;
-    if (firstSet && hass && hass.connection && !this._subscribed) {
-      this._subscribeMqtt();
-    }
-  }
-
-  disconnectedCallback() {
-    this._unsubs.forEach((unsub) => {
-      if (typeof unsub === "function") unsub();
-    });
-    this._unsubs = [];
-    this._subscribed = false;
+    this._syncFromEntity();
   }
 
   getCardSize() {
     return 8;
   }
 
-  async _subscribeMqtt() {
-    this._subscribed = true;
-    const base = this._config.base_topic || "h3747";
-
-    try {
-      // Subscribe to discovered channels metadata
-      const unsubCh = await this._hass.connection.subscribeMessage(
-        (msg) => {
-          try {
-            const parsed = JSON.parse(msg.payload);
-            const normalized = {};
-            Object.entries(parsed).forEach(([k, v]) => {
-              const cn = Number(k);
-              normalized[cn] = {
-                cn,
-                zt: Number(v.zt ?? 0),
-                name: v.name || `Channel ${cn}`,
-              };
-            });
-            this._channels = normalized;
-            const cns = Object.keys(this._channels).map(Number).sort((a, b) => a - b);
-            if (cns.length && (this._selectedChannel === null || !this._channels[this._selectedChannel])) {
-              this._selectedChannel = cns[0];
-              this._loadDraftFromStore();
-            }
-            this._render();
-          } catch (e) {
-            console.warn("H3747 Card: Failed to parse channels payload", e);
-          }
-        },
-        {
-          type: "mqtt/subscribe",
-          topic: `${base}/channels`,
-        }
-      );
-      this._unsubs.push(unsubCh);
-
-      // Subscribe to all channel schedule topics (h3747/schedule/ch+)
-      const unsubSched = await this._hass.connection.subscribeMessage(
-        (msg) => {
-          const match = msg.topic.match(/\/schedule\/ch(\d+)$/);
-          if (!match) return;
-          const cn = Number(match[1]);
-          try {
-            const raw = JSON.parse(msg.payload);
-            const entry = Array.isArray(raw) ? raw[0] : raw;
-            if (entry && Array.isArray(entry.D) && entry.D.length === 42) {
-              this._schedules[cn] = entry.D.map((slot) => ({ ...slot }));
-              if (!this._channels[cn]) {
-                this._channels[cn] = { cn, zt: cn === 1 ? 0 : 1, name: `Channel ${cn}` };
-              }
-              if (this._selectedChannel === null) {
-                this._selectedChannel = cn;
-              }
-              if (this._selectedChannel === cn && !this._dirty) {
-                this._loadDraftFromStore();
-              }
-              this._setStatus(`Synced Channel ${cn} from H3747`);
-              this._render();
-            }
-          } catch (e) {
-            console.warn("H3747 Card: Failed to parse schedule payload", e);
-          }
-        },
-        {
-          type: "mqtt/subscribe",
-          topic: `${base}/schedule/+`,
-        }
-      );
-      this._unsubs.push(unsubSched);
-    } catch (err) {
-      console.error("H3747 Card MQTT subscription error:", err);
-      this._setStatus("MQTT subscription error — check MQTT integration");
-      this._render();
+  _getEntityState() {
+    if (!this._hass || !this._hass.states) return null;
+    const configuredId = this._config.entity || "sensor.h3747_schedule_state";
+    if (this._hass.states[configuredId]) {
+      return this._hass.states[configuredId];
     }
+    // Fallback if Home Assistant suffixed the entity ID
+    const fallbackKey = Object.keys(this._hass.states).find((id) =>
+      id.startsWith("sensor.h3747_schedule_state")
+    );
+    return fallbackKey ? this._hass.states[fallbackKey] : null;
+  }
+
+  _syncFromEntity() {
+    const stateObj = this._getEntityState();
+
+    if (!stateObj || stateObj.state === "unavailable" || stateObj.state === "unknown") {
+      if (!this._unavailable) {
+        this._unavailable = true;
+        this._render();
+      }
+      return;
+    }
+
+    const wasUnavailable = this._unavailable;
+    this._unavailable = false;
+
+    if (!wasUnavailable && stateObj.last_updated === this._lastStateUpdated) {
+      return;
+    }
+    this._lastStateUpdated = stateObj.last_updated;
+
+    const attrs = stateObj.attributes || {};
+    const rawChannels = attrs.channels || {};
+    const normalizedChannels = {};
+
+    Object.entries(rawChannels).forEach(([k, v]) => {
+      const cn = Number(k);
+      normalizedChannels[cn] = {
+        cn,
+        zt: Number(v.zt ?? 0),
+        name: v.name || `Channel ${cn}`,
+      };
+    });
+
+    const rawSchedules = attrs.schedules || {};
+    const normalizedSchedules = {};
+
+    Object.entries(rawSchedules).forEach(([k, v]) => {
+      const cn = Number(k);
+      const arr = Array.isArray(v) ? v : v && Array.isArray(v.D) ? v.D : null;
+      if (arr && arr.length === 42) {
+        normalizedSchedules[cn] = arr.map((slot) => ({
+          T: Number(slot.T ?? 0),
+          V: Number(slot.V ?? 0),
+        }));
+        if (!normalizedChannels[cn]) {
+          normalizedChannels[cn] = {
+            cn,
+            zt: cn === 1 ? 0 : 1,
+            name: `Channel ${cn}`,
+          };
+        }
+      }
+    });
+
+    this._channels = normalizedChannels;
+    this._schedules = normalizedSchedules;
+
+    const cns = Object.keys(this._channels)
+      .map(Number)
+      .sort((a, b) => a - b);
+
+    if (cns.length > 0 && (this._selectedChannel === null || !this._channels[this._selectedChannel])) {
+      this._selectedChannel = cns[0];
+    }
+
+    if (!this._dirty) {
+      this._loadDraftFromStore();
+    }
+
+    this._render();
   }
 
   _setStatus(text) {
@@ -159,89 +154,103 @@ class H3747ScheduleCard extends HTMLElement {
     return Math.max(0, Math.min(1439, hh * 60 + mm));
   }
 
-  async _publishMqtt(topic, payload) {
+  async _callSchedulerService(service, data) {
     if (!this._hass) return;
-    await this._hass.callService("mqtt", "publish", {
-      topic,
-      payload: typeof payload === "string" ? payload : JSON.stringify(payload),
-      qos: 1,
-      retain: false,
-    });
+    try {
+      await this._hass.callService("h3747_scheduler", service, data);
+    } catch (err) {
+      console.error(`H3747 Card: Error calling h3747_scheduler.${service}:`, err);
+      this._setStatus(`Error: ${err.message || "Service call failed"}`);
+      this._render();
+    }
   }
 
   async _onRefresh() {
     const cn = this._selectedChannel;
     if (cn === null) return;
-    const base = this._config.base_topic || "h3747";
     this._dirty = false;
     this._setStatus("Requesting latest schedule from H3747...");
     this._render();
-    await this._publishMqtt(`${base}/schedule/get`, String(cn));
-  }
-
-  _buildUpdatedFullSchedule() {
-    const cn = this._selectedChannel;
-    const current = this._schedules[cn];
-    if (!current || current.length !== 42) return null;
-    const full = current.map((s) => ({ ...s }));
-    if (this._draftDaySlots && this._draftDaySlots.length === 6) {
-      const start = this._selectedDay * 6;
-      for (let i = 0; i < 6; i++) {
-        full[start + i] = { ...this._draftDaySlots[i] };
-      }
-    }
-    return full;
+    await this._callSchedulerService("refresh_channel", { channel: cn });
   }
 
   async _onSave() {
     const cn = this._selectedChannel;
-    const full = this._buildUpdatedFullSchedule();
-    if (!full) return;
-    const base = this._config.base_topic || "h3747";
+    if (cn === null || !this._draftDaySlots || this._draftDaySlots.length !== 6) return;
+    const slotsCopy = this._draftDaySlots.map((s) => ({ T: Number(s.T), V: Number(s.V) }));
     this._dirty = false;
     this._setStatus("Saving schedule to H3747...");
     this._render();
-    await this._publishMqtt(`${base}/schedule/set`, { channel: cn, D: full });
+    await this._callSchedulerService("save_day", {
+      channel: cn,
+      day: this._selectedDay,
+      slots: slotsCopy,
+    });
   }
 
   async _onCopyDays(mode) {
     const cn = this._selectedChannel;
-    const full = this._buildUpdatedFullSchedule();
-    if (!full) return;
+    if (cn === null) return;
+
+    let sourceDay = 0;
+    let targetDays = [];
+    let label = "";
 
     if (mode === "mon_to_weekdays") {
-      const monSlots = full.slice(0, 6);
-      for (let d = 1; d <= 4; d++) {
-        for (let i = 0; i < 6; i++) {
-          full[d * 6 + i] = { ...monSlots[i] };
-        }
-      }
-      this._setStatus("Copying Mon → Tue–Fri to H3747...");
+      sourceDay = 0;
+      targetDays = [1, 2, 3, 4];
+      label = "Copying Mon → Tue–Fri to H3747...";
     } else if (mode === "sat_to_sun") {
-      const satSlots = full.slice(30, 36);
-      for (let i = 0; i < 6; i++) {
-        full[36 + i] = { ...satSlots[i] };
-      }
-      this._setStatus("Copying Sat → Sun to H3747...");
+      sourceDay = 5;
+      targetDays = [6];
+      label = "Copying Sat → Sun to H3747...";
     } else if (mode === "mon_to_all") {
-      const monSlots = full.slice(0, 6);
-      for (let d = 1; d <= 6; d++) {
-        for (let i = 0; i < 6; i++) {
-          full[d * 6 + i] = { ...monSlots[i] };
-        }
-      }
-      this._setStatus("Copying Mon → All 7 Days to H3747...");
+      sourceDay = 0;
+      targetDays = [1, 2, 3, 4, 5, 6];
+      label = "Copying Mon → All 7 Days to H3747...";
+    } else {
+      return;
     }
 
-    const base = this._config.base_topic || "h3747";
+    const payload = {
+      channel: cn,
+      source_day: sourceDay,
+      target_days: targetDays,
+    };
+
+    if (this._selectedDay === sourceDay && this._draftDaySlots && this._draftDaySlots.length === 6) {
+      payload.source_override = this._draftDaySlots.map((s) => ({
+        T: Number(s.T),
+        V: Number(s.V),
+      }));
+    }
+
     this._dirty = false;
+    this._setStatus(label);
     this._render();
-    await this._publishMqtt(`${base}/schedule/set`, { channel: cn, D: full });
+    await this._callSchedulerService("copy_days", payload);
   }
 
   _render() {
+    if (this._unavailable) {
+      this.shadowRoot.innerHTML = `
+        <ha-card style="padding: 16px;">
+          <div style="font-size: 1.1rem; font-weight: 600; margin-bottom: 6px;">
+            ${this._config.title || "H3747 Weekly Schedule"}
+          </div>
+          <div style="color: var(--secondary-text-color); font-size: 0.9rem;">
+            H3747 Scheduler is currently disabled or unavailable. Enable the integration in
+            <b>Settings → Devices &amp; Services</b> to manage schedules.
+          </div>
+        </ha-card>
+      `;
+      return;
+    }
+
     const days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-    const cns = Object.keys(this._channels).map(Number).sort((a, b) => a - b);
+    const cns = Object.keys(this._channels)
+      .map(Number)
+      .sort((a, b) => a - b);
     const activeCh = this._channels[this._selectedChannel];
     const isHeating = activeCh ? activeCh.zt === 0 : true;
     const slots = this._draftDaySlots;
