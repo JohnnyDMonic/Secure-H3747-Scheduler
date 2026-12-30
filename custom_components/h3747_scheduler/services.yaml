@@ -1,0 +1,75 @@
+refresh_channel:
+  name: Refresh Channel Schedule
+  description: Request the latest 42-slot schedule from the H3747 programmer for a channel.
+  fields:
+    channel:
+      name: Channel
+      description: H3747 channel number (e.g., 1 for Heating, 2 for Range, 3 for Hot Water).
+      required: true
+      example: 1
+      selector:
+        number:
+          min: 1
+          max: 4
+          mode: box
+
+save_day:
+  name: Save Day Schedule
+  description: Save 6 schedule periods for a single day to the H3747 programmer.
+  fields:
+    channel:
+      name: Channel
+      required: true
+      example: 1
+      selector:
+        number:
+          min: 1
+          max: 4
+          mode: box
+    day:
+      name: Day Index
+      description: Day of week (0 = Mon, 1 = Tue, ..., 6 = Sun).
+      required: true
+      example: 0
+      selector:
+        number:
+          min: 0
+          max: 6
+          mode: box
+    slots:
+      name: Day Slots
+      description: List of 6 objects with T (minutes from midnight) and V (temp * 10 or 0/1).
+      required: true
+      selector:
+        object:
+
+copy_days:
+  name: Copy Day Schedule
+  description: Copy one day's 6 schedule periods to one or more target days on the H3747.
+  fields:
+    channel:
+      name: Channel
+      required: true
+      example: 1
+      selector:
+        number:
+          min: 1
+          max: 4
+          mode: box
+    source_day:
+      name: Source Day Index
+      description: Source day (0 = Mon .. 6 = Sun).
+      required: true
+      example: 0
+      selector:
+        number:
+          min: 0
+          max: 6
+          mode: box
+    target_days:
+      name: Target Day Indices
+      description: List of target day indices (e.g., [1, 2, 3, 4] for Tue–Fri).
+      required: true
+      example: [1, 2, 3, 4]
+      selector:
+        object:
