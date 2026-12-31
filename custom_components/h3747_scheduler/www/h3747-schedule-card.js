@@ -1,3 +1,5 @@
+const UNUSED_VAL = 65535;
+
 class H3747ScheduleCard extends HTMLElement {
   constructor() {
     super();
@@ -7,7 +9,7 @@ class H3747ScheduleCard extends HTMLElement {
     this._selectedChannel = null;
     this._selectedDay = 0; // 0 = Mon .. 6 = Sun
     this._channels = {};
-    this._schedules = {}; // { [cn]: Array<42 items> }
+    this._schedules = {}; // { [cn]: Array<42 items of {O, T}> }
     this._draftDaySlots = null; // 6 items currently being edited
     this._dirty = false;
     this._statusMsg = "";
@@ -46,7 +48,6 @@ class H3747ScheduleCard extends HTMLElement {
     if (this._hass.states[configuredId]) {
       return this._hass.states[configuredId];
     }
-    // Fallback if Home Assistant suffixed the entity ID
     const fallbackKey = Object.keys(this._hass.states).find((id) =>
       id.startsWith("sensor.h3747_schedule_state")
     );
@@ -93,8 +94,8 @@ class H3747ScheduleCard extends HTMLElement {
       const arr = Array.isArray(v) ? v : v && Array.isArray(v.D) ? v.D : null;
       if (arr && arr.length === 42) {
         normalizedSchedules[cn] = arr.map((slot) => ({
-          T: Number(slot.T ?? 0),
-          V: Number(slot.V ?? 0),
+          O: Number(slot.O ?? UNUSED_VAL),
+          T: Number(slot.T ?? UNUSED_VAL),
         }));
         if (!normalizedChannels[cn]) {
           normalizedChannels[cn] = {
@@ -128,6 +129,10 @@ class H3747ScheduleCard extends HTMLElement {
     this._statusMsg = text;
   }
 
+  _isSlotDisabled(slot) {
+    return !slot || Number(slot.O) === UNUSED_VAL || Number(slot.T) === UNUSED_VAL;
+  }
+
   _loadDraftFromStore() {
     const cn = this._selectedChannel;
     const sched = this._schedules[cn];
@@ -137,12 +142,17 @@ class H3747ScheduleCard extends HTMLElement {
       return;
     }
     const start = this._selectedDay * 6;
-    this._draftDaySlots = sched.slice(start, start + 6).map((s) => ({ ...s }));
+    this._draftDaySlots = sched.slice(start, start + 6).map((s) => ({
+      O: Number(s.O),
+      T: Number(s.T),
+    }));
     this._dirty = false;
   }
 
   _minsToTimeStr(mins) {
-    const clamped = Math.max(0, Math.min(1439, Number(mins) || 0));
+    const num = Number(mins);
+    if (Number.isNaN(num) || num === UNUSED_VAL) return "08:00";
+    const clamped = Math.max(0, Math.min(1439, num));
     const hh = String(Math.floor(clamped / 60)).padStart(2, "0");
     const mm = String(clamped % 60).padStart(2, "0");
     return `${hh}:${mm}`;
@@ -155,13 +165,15 @@ class H3747ScheduleCard extends HTMLElement {
   }
 
   async _callSchedulerService(service, data) {
-    if (!this._hass) return;
+    if (!this._hass) return false;
     try {
       await this._hass.callService("h3747_scheduler", service, data);
+      return true;
     } catch (err) {
       console.error(`H3747 Card: Error calling h3747_scheduler.${service}:`, err);
       this._setStatus(`Error: ${err.message || "Service call failed"}`);
       this._render();
+      return false;
     }
   }
 
@@ -169,23 +181,40 @@ class H3747ScheduleCard extends HTMLElement {
     const cn = this._selectedChannel;
     if (cn === null) return;
     this._dirty = false;
-    this._setStatus("Requesting latest schedule from H3747...");
+    this._lastStateUpdated = null; // Force re-sync on next update
+    this._setStatus("Refreshing schedule from H3747...");
     this._render();
-    await this._callSchedulerService("refresh_channel", { channel: cn });
+    const ok = await this._callSchedulerService("refresh_channel", { channel: cn });
+    if (ok) {
+      setTimeout(() => {
+        this._syncFromEntity();
+        this._setStatus("Schedule synced with H3747");
+        this._render();
+      }, 1500);
+    }
   }
 
   async _onSave() {
     const cn = this._selectedChannel;
     if (cn === null || !this._draftDaySlots || this._draftDaySlots.length !== 6) return;
-    const slotsCopy = this._draftDaySlots.map((s) => ({ T: Number(s.T), V: Number(s.V) }));
+    const slotsCopy = this._draftDaySlots.map((s) => ({
+      O: Number(s.O),
+      T: Number(s.T),
+    }));
     this._dirty = false;
     this._setStatus("Saving schedule to H3747...");
     this._render();
-    await this._callSchedulerService("save_day", {
+    const ok = await this._callSchedulerService("save_day", {
       channel: cn,
       day_index: this._selectedDay,
       slots: slotsCopy,
     });
+    if (ok) {
+      setTimeout(() => {
+        this._setStatus("Saved to H3747");
+        this._render();
+      }, 1500);
+    }
   }
 
   async _onCopyDays(mode) {
@@ -220,15 +249,21 @@ class H3747ScheduleCard extends HTMLElement {
 
     if (this._selectedDay === sourceDay && this._draftDaySlots && this._draftDaySlots.length === 6) {
       payload.source_override = this._draftDaySlots.map((s) => ({
+        O: Number(s.O),
         T: Number(s.T),
-        V: Number(s.V),
       }));
     }
 
     this._dirty = false;
     this._setStatus(label);
     this._render();
-    await this._callSchedulerService("copy_days", payload);
+    const ok = await this._callSchedulerService("copy_days", payload);
+    if (ok) {
+      setTimeout(() => {
+        this._setStatus("Copied schedule to H3747");
+        this._render();
+      }, 1500);
+    }
   }
 
   _render() {
@@ -343,17 +378,33 @@ class H3747ScheduleCard extends HTMLElement {
         }
         .slot-row {
           display: grid;
-          grid-template-columns: 74px 1fr 1fr;
+          grid-template-columns: 24px 66px 1fr 1fr;
           align-items: center;
-          gap: 10px;
+          gap: 8px;
           padding: 6px 10px;
           border-radius: 8px;
           background: var(--secondary-background-color);
+        }
+        .slot-row.disabled {
+          opacity: 0.55;
         }
         .slot-label {
           font-size: 0.85rem;
           font-weight: 500;
           color: var(--secondary-text-color);
+        }
+        .unused-text {
+          grid-column: span 2;
+          font-size: 0.85rem;
+          color: var(--secondary-text-color);
+          font-style: italic;
+          padding: 6px 8px;
+        }
+        input[type="checkbox"] {
+          width: 16px;
+          height: 16px;
+          cursor: pointer;
+          accent-color: var(--primary-color);
         }
         input[type="time"],
         input[type="number"],
@@ -469,24 +520,32 @@ class H3747ScheduleCard extends HTMLElement {
           <div class="slots">
             ${slots
               .map((slot, idx) => {
-                const timeVal = this._minsToTimeStr(slot.T);
+                const disabled = this._isSlotDisabled(slot);
+                const timeVal = this._minsToTimeStr(slot.O);
                 const valHtml = isHeating
                   ? `<div class="temp-wrap">
                       <input type="number" step="0.5" min="5" max="30" data-idx="${idx}" class="slot-val" value="${(
-                      Number(slot.V) / 10
+                      Number(slot.T) / 10
                     ).toFixed(1)}" />
                       <span class="unit">°C</span>
                     </div>`
                   : `<select data-idx="${idx}" class="slot-val">
-                      <option value="1" ${Number(slot.V) === 1 ? "selected" : ""}>ON</option>
-                      <option value="0" ${Number(slot.V) !== 1 ? "selected" : ""}>OFF</option>
+                      <option value="1" ${Number(slot.T) === 1 ? "selected" : ""}>ON</option>
+                      <option value="0" ${Number(slot.T) !== 1 ? "selected" : ""}>OFF</option>
                     </select>`;
 
                 return `
-                  <div class="slot-row">
+                  <div class="slot-row ${disabled ? "disabled" : ""}">
+                    <input type="checkbox" data-idx="${idx}" class="slot-enable" ${
+                  !disabled ? "checked" : ""
+                } title="Enable or disable this period" />
                     <div class="slot-label">Period ${idx + 1}</div>
-                    <input type="time" data-idx="${idx}" class="slot-time" value="${timeVal}" />
-                    ${valHtml}
+                    ${
+                      disabled
+                        ? `<div class="unused-text">Unused (65535)</div>`
+                        : `<input type="time" data-idx="${idx}" class="slot-time" value="${timeVal}" />
+                           ${valHtml}`
+                    }
                   </div>`;
               })
               .join("")}
@@ -532,11 +591,28 @@ class H3747ScheduleCard extends HTMLElement {
       });
     });
 
+    this.shadowRoot.querySelectorAll(".slot-enable").forEach((chk) => {
+      chk.addEventListener("change", (e) => {
+        const idx = Number(e.target.dataset.idx);
+        if (!this._draftDaySlots || !this._draftDaySlots[idx]) return;
+        if (e.target.checked) {
+          this._draftDaySlots[idx] = {
+            O: 720, // Default 12:00 when enabling an unused slot
+            T: isHeating ? 180 : 1, // Default 18.0°C or ON
+          };
+        } else {
+          this._draftDaySlots[idx] = { O: UNUSED_VAL, T: UNUSED_VAL };
+        }
+        this._dirty = true;
+        this._render();
+      });
+    });
+
     this.shadowRoot.querySelectorAll(".slot-time").forEach((inp) => {
       inp.addEventListener("change", (e) => {
         const idx = Number(e.target.dataset.idx);
         if (this._draftDaySlots && this._draftDaySlots[idx]) {
-          this._draftDaySlots[idx].T = this._timeStrToMins(e.target.value);
+          this._draftDaySlots[idx].O = this._timeStrToMins(e.target.value);
           this._dirty = true;
           this._render();
         }
@@ -549,9 +625,9 @@ class H3747ScheduleCard extends HTMLElement {
         if (this._draftDaySlots && this._draftDaySlots[idx]) {
           if (isHeating) {
             const temp = Math.max(5, Math.min(30, Math.round(parseFloat(e.target.value) * 2) / 2));
-            this._draftDaySlots[idx].V = Math.round(temp * 10);
+            this._draftDaySlots[idx].T = Math.round(temp * 10);
           } else {
-            this._draftDaySlots[idx].V = Number(e.target.value);
+            this._draftDaySlots[idx].T = Number(e.target.value);
           }
           this._dirty = true;
           this._render();
