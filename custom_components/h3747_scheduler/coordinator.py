@@ -62,9 +62,12 @@ class H3747ScheduleManager:
                 if len(slots) == TOTAL_SLOTS:
                     self.schedules[cn] = slots
                     if cn not in self.channels:
-                        # Infer channel type from first slot if channels topic hasn't arrived yet
-                        first_v = slots[0].get("V", 0)
-                        zt = 0 if first_v > 1 else 1
+                        # Infer channel type from first active slot if channels topic hasn't arrived yet
+                        first_t = next(
+                            (s.get("T", 0) for s in slots if s.get("T", 65535) != 65535),
+                            0,
+                        )
+                        zt = 0 if first_t > 1 else 1
                         self.channels[cn] = {
                             "cn": cn,
                             "zt": zt,
@@ -107,8 +110,8 @@ class H3747ScheduleManager:
         start = day_index * SLOTS_PER_DAY
         for i in range(SLOTS_PER_DAY):
             updated[start + i] = {
+                "O": int(day_slots[i]["O"]),
                 "T": int(day_slots[i]["T"]),
-                "V": int(day_slots[i]["V"]),
             }
 
         payload = json.dumps({"channel": channel, "D": updated})
@@ -131,7 +134,7 @@ class H3747ScheduleManager:
 
         if source_override and len(source_override) == SLOTS_PER_DAY:
             src_block = [
-                {"T": int(s["T"]), "V": int(s["V"])} for s in source_override
+                {"O": int(s["O"]), "T": int(s["T"])} for s in source_override
             ]
             for i in range(SLOTS_PER_DAY):
                 updated[src_start + i] = copy.deepcopy(src_block[i])
