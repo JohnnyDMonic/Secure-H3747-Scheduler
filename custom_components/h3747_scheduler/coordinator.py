@@ -79,7 +79,7 @@ class H3747ScheduleManager:
         )
         self._unsubs.append(
             await mqtt.async_subscribe(
-                self.hass, f"{self.base_topic}/schedule/ch+", _on_schedule, qos=1
+                self.hass, f"{self.base_topic}/schedule/+", _on_schedule, qos=1
             )
         )
 
