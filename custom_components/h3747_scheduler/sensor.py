@@ -46,6 +46,11 @@ class H3747ScheduleHubSensor(SensorEntity):
             )
         )
 
+    @property
+    def available(self) -> bool:
+        """Return True if the H3747 MQTT bridge is online."""
+        return self._manager.available
+
     @callback
     def _handle_update(self) -> None:
         self.async_write_ha_state()
