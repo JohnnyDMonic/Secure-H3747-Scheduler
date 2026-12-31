@@ -89,7 +89,7 @@ class H3747ScheduleManager:
             )
         )
         
-    @callback
+        @callback
         def _on_availability(msg: mqtt.ReceiveMessage) -> None:
             payload = str(msg.payload).strip().lower()
             is_online = payload == "online"
