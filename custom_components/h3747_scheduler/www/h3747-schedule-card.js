@@ -54,10 +54,24 @@ class H3747ScheduleCard extends HTMLElement {
     return fallbackKey ? this._hass.states[fallbackKey] : null;
   }
 
+  _isDeviceUnavailable(stateObj) {
+    if (!stateObj || stateObj.state === "unavailable" || stateObj.state === "unknown") {
+      return true;
+    }
+    if (this._config.availability_entity && this._hass && this._hass.states) {
+      const availObj = this._hass.states[this._config.availability_entity];
+      if (!availObj || availObj.state === "unavailable" || availObj.state === "unknown" || availObj.state === "off") {
+        return true;
+      }
+    }
+    return false;
+  }
+
   _syncFromEntity() {
     const stateObj = this._getEntityState();
+    const isUnavail = this._isDeviceUnavailable(stateObj);
 
-    if (!stateObj || stateObj.state === "unavailable" || stateObj.state === "unknown") {
+    if (isUnavail) {
       if (!this._unavailable) {
         this._unavailable = true;
         this._render();
@@ -181,7 +195,7 @@ class H3747ScheduleCard extends HTMLElement {
     const cn = this._selectedChannel;
     if (cn === null) return;
     this._dirty = false;
-    this._lastStateUpdated = null; // Force re-sync on next update
+    this._lastStateUpdated = null;
     this._setStatus("Refreshing schedule from H3747...");
     this._render();
     const ok = await this._callSchedulerService("refresh_channel", { channel: cn });
@@ -266,19 +280,142 @@ class H3747ScheduleCard extends HTMLElement {
     }
   }
 
+  _renderUnavailable() {
+    this.shadowRoot.innerHTML = `
+      <style>
+        :host {
+          display: block;
+        }
+        ha-card {
+          padding: 16px;
+          position: relative;
+          overflow: hidden;
+        }
+        .header {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          margin-bottom: 12px;
+        }
+        .title {
+          font-size: 1.15rem;
+          font-weight: 600;
+          color: var(--primary-text-color);
+        }
+        .skel {
+          background: var(--secondary-background-color, rgba(255, 255, 255, 0.08));
+          border-radius: 8px;
+          pointer-events: none;
+        }
+        .skel-refresh {
+          width: 78px;
+          height: 30px;
+        }
+        .skel-tabs {
+          display: grid;
+          grid-template-columns: repeat(3, 1fr);
+          gap: 6px;
+          margin-bottom: 12px;
+        }
+        .skel-tab {
+          height: 34px;
+        }
+        .skel-pills {
+          display: grid;
+          grid-template-columns: repeat(7, 1fr);
+          gap: 4px;
+          margin-bottom: 14px;
+        }
+        .skel-pill {
+          height: 29px;
+          border-radius: 16px;
+        }
+        .skel-slots {
+          display: flex;
+          flex-direction: column;
+          gap: 8px;
+          margin-bottom: 14px;
+        }
+        .skel-row {
+          height: 42px;
+        }
+        .skel-save {
+          height: 38px;
+          margin-bottom: 8px;
+        }
+        .skel-copies {
+          display: grid;
+          grid-template-columns: repeat(3, 1fr);
+          gap: 6px;
+        }
+        .skel-copy {
+          height: 32px;
+        }
+        .unavailable-overlay {
+          position: absolute;
+          inset: 44px 0 0 0;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          pointer-events: none;
+        }
+        .unavailable-label {
+          font-size: 1.05rem;
+          font-weight: 500;
+          color: var(--secondary-text-color);
+          letter-spacing: 0.01em;
+        }
+      </style>
+
+      <ha-card>
+        <div class="header">
+          <div class="title">${this._config.title || "H3747 Weekly Schedule"}</div>
+          <div class="skel skel-refresh"></div>
+        </div>
+
+        <div class="skel-tabs">
+          <div class="skel skel-tab"></div>
+          <div class="skel skel-tab"></div>
+          <div class="skel skel-tab"></div>
+        </div>
+
+        <div class="skel-pills">
+          <div class="skel skel-pill"></div>
+          <div class="skel skel-pill"></div>
+          <div class="skel skel-pill"></div>
+          <div class="skel skel-pill"></div>
+          <div class="skel skel-pill"></div>
+          <div class="skel skel-pill"></div>
+          <div class="skel skel-pill"></div>
+        </div>
+
+        <div class="skel-slots">
+          <div class="skel skel-row"></div>
+          <div class="skel skel-row"></div>
+          <div class="skel skel-row"></div>
+          <div class="skel skel-row"></div>
+          <div class="skel skel-row"></div>
+          <div class="skel skel-row"></div>
+        </div>
+
+        <div class="skel skel-save"></div>
+
+        <div class="skel-copies">
+          <div class="skel skel-copy"></div>
+          <div class="skel skel-copy"></div>
+          <div class="skel skel-copy"></div>
+        </div>
+
+        <div class="unavailable-overlay">
+          <span class="unavailable-label">Unavailable</span>
+        </div>
+      </ha-card>
+    `;
+  }
+
   _render() {
     if (this._unavailable) {
-      this.shadowRoot.innerHTML = `
-        <ha-card style="padding: 16px;">
-          <div style="font-size: 1.1rem; font-weight: 600; margin-bottom: 6px;">
-            ${this._config.title || "H3747 Weekly Schedule"}
-          </div>
-          <div style="color: var(--secondary-text-color); font-size: 0.9rem;">
-            H3747 Scheduler is currently disabled or unavailable. Enable the integration in
-            <b>Settings → Devices &amp; Services</b> to manage schedules.
-          </div>
-        </ha-card>
-      `;
+      this._renderUnavailable();
       return;
     }
 
@@ -542,7 +679,7 @@ class H3747ScheduleCard extends HTMLElement {
                     <div class="slot-label">Period ${idx + 1}</div>
                     ${
                       disabled
-                        ? `<div class="unused-text">Unused (65535)</div>`
+                        ? ""
                         : `<input type="time" data-idx="${idx}" class="slot-time" value="${timeVal}" />
                            ${valHtml}`
                     }
@@ -597,8 +734,8 @@ class H3747ScheduleCard extends HTMLElement {
         if (!this._draftDaySlots || !this._draftDaySlots[idx]) return;
         if (e.target.checked) {
           this._draftDaySlots[idx] = {
-            O: 720, // Default 12:00 when enabling an unused slot
-            T: isHeating ? 180 : 1, // Default 18.0°C or ON
+            O: 720,
+            T: isHeating ? 180 : 1,
           };
         } else {
           this._draftDaySlots[idx] = { O: UNUSED_VAL, T: UNUSED_VAL };
