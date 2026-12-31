@@ -44,10 +44,12 @@ class H3747ScheduleManager:
 
         @callback
         def _on_schedule(msg: mqtt.ReceiveMessage) -> None:
+            last_part = msg.topic.rsplit("/", 1)[-1]
+            if not last_part.startswith("ch") or not last_part[2:].isdigit():
+                return
+
             try:
-                # Topic: <base_topic>/schedule/ch<cn>
-                suffix = msg.topic.rsplit("/ch", 1)[-1]
-                cn = int(suffix)
+                cn = int(last_part[2:])
                 payload = json.loads(msg.payload)
                 if isinstance(payload, list) and payload:
                     entry = payload[0]
