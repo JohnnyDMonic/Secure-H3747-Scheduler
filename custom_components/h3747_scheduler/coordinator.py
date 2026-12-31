@@ -23,6 +23,7 @@ class H3747ScheduleManager:
         self.channels: dict[int, dict[str, Any]] = {}
         self.schedules: dict[int, list[dict[str, Any]]] = {}
         self._unsubs: list[Any] = []
+        self.available: bool = False
 
     async def async_start(self) -> None:
         @callback
@@ -87,6 +88,21 @@ class H3747ScheduleManager:
                 self.hass, f"{self.base_topic}/schedule/+", _on_schedule, qos=1
             )
         )
+        
+    @callback
+        def _on_availability(msg: mqtt.ReceiveMessage) -> None:
+            payload = str(msg.payload).strip().lower()
+            is_online = payload == "online"
+            if self.available != is_online:
+                self.available = is_online
+                async_dispatcher_send(self.hass, SIGNAL_UPDATE)
+
+        self._unsubs.append(
+            await mqtt.async_subscribe(
+                self.hass, f"{self.base_topic}/availability", _on_availability, qos=1
+            )
+        )
+
 
     async def async_stop(self) -> None:
         for unsub in self._unsubs:
